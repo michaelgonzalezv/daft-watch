@@ -193,3 +193,22 @@ def test_load_config_publish_missing_file_rel(tmp_path):
     """))
     with pytest.raises(ValueError, match="file_rel"):
         load_config(p)
+
+
+def test_archive_purge_after_days_is_optional(tmp_path):
+    base = """
+        searches:
+          - name: "Sharing"
+            category: sharing
+            params: {}
+        notify:
+          min_event_types: [NEW]
+        archive:
+          dir: "data/archive"
+          after_days: 3
+    """
+    p = tmp_path / "a.yaml"
+    p.write_text(textwrap.dedent(base))
+    assert load_config(p).archive.purge_after_days is None
+    p.write_text(textwrap.dedent(base) + "  purge_after_days: 30\n")
+    assert load_config(p).archive.purge_after_days == 30

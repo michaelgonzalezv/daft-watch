@@ -442,6 +442,47 @@ class Store:
         self._db.commit()
         return cur.rowcount
 
+    def purge_candidates(self, older_than_days: int) -> list[str]:
+        """Ids of archived, still-closed listings last seen more than
+        *older_than_days* ago. Their final state is already in the archive
+        file, and no export reads an off-market row except a ♥ favourite —
+        the caller must leave those out before ``delete_listings``.
+        """
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(days=older_than_days)
+        ).isoformat()
+        rows = self._db.execute(
+            "SELECT id FROM listings WHERE active = 0 AND archived_at IS NOT NULL "
+            "AND last_seen < ? ORDER BY last_seen, id",
+            (cutoff,),
+        ).fetchall()
+        return [r["id"] for r in rows]
+
+    def delete_listings(self, listing_ids: list[str]) -> int:
+        """Delete closed listings' rows (a live one is never touched). Their
+        events stay: events.json is built from the events table alone, and
+        keeping the notified marks means nothing is re-sent. One that comes
+        back later is simply NEW again. Returns how many rows were deleted.
+        """
+        n = 0
+        for i in range(0, len(listing_ids), 500):  # stay under SQLite's bound-variable cap
+            chunk = listing_ids[i:i + 500]
+            q = ",".join("?" * len(chunk))
+            cur = self._db.execute(
+                f"DELETE FROM listings WHERE active = 0 AND id IN ({q})", chunk
+            )
+            n += cur.rowcount
+        self._db.commit()
+        return n
+
+    def vacuum(self) -> None:
+        """Rewrite the file to drop the free pages left behind by
+        ``prune_raw_json``. Run occasionally (weekly), never every cycle —
+        it rewrites the whole file and inflates the db-state git delta.
+        """
+        self._db.commit()
+        self._db.execute("VACUUM")
+
     def events_history(self, days: int) -> dict[str, list[dict]]:
         """All events from the last *days*, grouped by listing id and ordered
         oldest-first: ``{id: [{type, old_price, new_price, at}, ...]}``.

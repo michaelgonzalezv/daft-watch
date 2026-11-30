@@ -1,5 +1,5 @@
 import daftwatch.watchlist as w
-from daftwatch.watchlist import fetch_watchlist
+from daftwatch.watchlist import fetch_watchlist, fetch_watchlist_strict
 
 
 def test_fetch_watchlist_no_config():
@@ -36,3 +36,24 @@ def test_fetch_watchlist_swallows_errors(monkeypatch):
 
     monkeypatch.setattr(w.urllib.request, "urlopen", boom)
     assert fetch_watchlist("http://x", "key") == set()
+
+
+def test_fetch_watchlist_strict_reports_an_outage_as_none(monkeypatch):
+    # a caller that deletes rows must not mistake "API down" for "no favourites"
+    def boom(*a, **k):
+        raise OSError("network down")
+
+    monkeypatch.setattr(w.urllib.request, "urlopen", boom)
+    assert fetch_watchlist_strict("http://x", "key") is None
+
+
+def test_fetch_watchlist_strict_unconfigured_means_no_favourites():
+    assert fetch_watchlist_strict(None, None) == set()
+
+
+def test_fetch_watchlist_strict_parses_ids(monkeypatch):
+    monkeypatch.setattr(
+        w.urllib.request, "urlopen",
+        lambda req, timeout: _FakeResp(b'{"ids": ["1", 2]}'),
+    )
+    assert fetch_watchlist_strict("http://x", "key") == {"1", "2"}

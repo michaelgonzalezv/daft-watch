@@ -681,6 +681,55 @@ def test_a_listing_that_comes_back_can_be_archived_again_when_it_closes_again(st
     assert [d["id"] for d in store.archive_candidates(older_than_days=30)] == ["a"]
 
 
+def test_purge_candidates_only_archived_rows_closed_long_enough(store):
+    store.begin_cycle()
+    store.sync("s", [mk_share(i, 700) for i in ("old", "recent", "unarch", "live")])
+    _close(store, ["old", "unarch"], days_ago=45)
+    _close(store, ["recent"], days_ago=5)
+    store.mark_archived(["old", "recent"])
+    # not archived yet = its final state isn't in the archive file: keep it
+    assert store.purge_candidates(older_than_days=30) == ["old"]
+
+
+def test_delete_listings_removes_only_closed_rows_and_keeps_events(store):
+    store.begin_cycle()
+    store.sync("s", [mk_share("gone", 700), mk_share("live", 700)])
+    _close(store, ["gone"], days_ago=45)
+    assert store.delete_listings(["gone", "live"]) == 1    # a live row is never deleted
+    ids = {r["id"] for r in store._db.execute("SELECT id FROM listings")}
+    assert ids == {"live"}
+    # events.json is built from the events table alone, so the history stays
+    n = store._db.execute("SELECT COUNT(*) FROM events WHERE listing_id='gone'").fetchone()[0]
+    assert n == 2                                           # NEW + GONE
+
+
+def test_a_purged_listing_that_comes_back_is_simply_new_again(store):
+    store.begin_cycle()
+    store.sync("s", [mk_share("a", 700)])
+    _close(store, ["a"], days_ago=45)
+    store.mark_archived(["a"])
+    store.delete_listings(["a"])
+    store.begin_cycle()
+    store.sync("s", [mk_share("a", 700)])
+    row = store._db.execute("SELECT active, archived_at FROM listings WHERE id='a'").fetchone()
+    assert (row["active"], row["archived_at"]) == (1, None)
+
+
+def test_vacuum_shrinks_the_file_after_a_purge(tmp_path):
+    import os
+    path = str(tmp_path / "v.db")
+    s = Store(path)
+    s.begin_cycle()
+    s.sync("s", [replace(mk_share(f"x{i}", 700), raw={"pad": "y" * 4000}) for i in range(300)])
+    _close(s, [f"x{i}" for i in range(300)], days_ago=45)
+    s.mark_archived([f"x{i}" for i in range(300)])
+    s.delete_listings([f"x{i}" for i in range(300)])
+    before = os.path.getsize(path)
+    s.vacuum()
+    s.close()
+    assert os.path.getsize(path) < before / 2
+
+
 
 # -- coordinates: never wiped by a re-sync, recoverable from the detail page ---
 
