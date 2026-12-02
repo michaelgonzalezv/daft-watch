@@ -51,6 +51,9 @@ class BackupConfig:
 class ArchiveConfig:
     dir: str                            # where the quarterly .jsonl.gz files go
     after_days: int = 30                # archive a listing once closed this long
+    # delete an archived listing's row once closed this long (its final state
+    # is in the archive file; ♥ favourites are never deleted). None = keep forever.
+    purge_after_days: int | None = None
 
 
 @dataclass
@@ -173,6 +176,10 @@ def load_config(path: str | os.PathLike) -> Config:
         archive = ArchiveConfig(
             dir=archive_raw["dir"],
             after_days=int(archive_raw.get("after_days", 30)),
+            purge_after_days=(
+                int(archive_raw["purge_after_days"])
+                if archive_raw.get("purge_after_days") is not None else None
+            ),
         )
 
     # Parse email.distance_km / email.max_price (both optional)

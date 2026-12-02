@@ -148,8 +148,15 @@ price_history_days: 400
 # closed listings (off the market > after_days) are appended once to a quarterly
 # .jsonl.gz here and their raw payload is blanked; scrape.yml carries data/archive
 # in the db-state branch next to daft.db. Off for a run with no `archive:` block.
+# Kijiji closes ~500 listings a day, so 30 days of un-pruned payloads alone was
+# ~37 MB, and keeping every row ever seen took daft.db past GitHub's 100 MB
+# per-file cap (db-state push rejected -> missing_cycles never saved -> gone
+# rooms stuck on the dashboard). raw_json is never read back, and the
+# dashboard exports no off-market row except a ♥ favourite, which
+# purge_after_days never deletes.
 archive:
   dir: "data/archive"
-  after_days: 30
+  after_days: 3
+  purge_after_days: 30
 
 # no `backup:` block here — on CI the DB is persisted via the db-state branch

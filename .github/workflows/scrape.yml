@@ -77,6 +77,18 @@ jobs:
           FAVS_KEY: ${{ secrets.FAVS_KEY }}
         run: python -m daftwatch run --config config.ci.yaml --db data/daft.db
 
+      - name: compact DB if it nears GitHub's 100 MB file cap
+        if: always()
+        run: |
+          test -f data/daft.db || exit 0
+          size=$(stat -c %s data/daft.db)
+          # 80 MiB: rare on purpose — VACUUM rewrites the whole file, so the
+          # next db-state commit carries a full-size delta instead of a small one
+          if [ "$size" -gt 83886080 ]; then
+            python -c "from daftwatch.store import Store; s = Store('data/daft.db'); s.vacuum(); s.close()"
+            echo "vacuumed daft.db: $size -> $(stat -c %s data/daft.db) bytes"
+          fi
+
       - name: save DB back to db-state branch
         if: always()
         run: |

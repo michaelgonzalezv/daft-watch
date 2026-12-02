@@ -24,7 +24,7 @@ from daftwatch.notify import EmailNotifier
 from daftwatch.outliers import flag_outliers
 from daftwatch.regression import compute_comparison
 from daftwatch.store import Store
-from daftwatch.watchlist import fetch_watchlist
+from daftwatch.watchlist import fetch_watchlist, fetch_watchlist_strict
 
 
 @dataclass
@@ -432,6 +432,26 @@ def run_cycle(
                 logger.info("archived %d closed listing(s) to %s", n, config.archive.dir)
         except Exception:
             logger.exception("archive failed (non-fatal)")
+
+    # 7. delete the rows of listings archived and closed long ago, so the DB
+    #    (and the db-state branch, capped at 100 MB per file) stops growing
+    #    with every listing ever seen. ♥ favourites are kept; when the
+    #    watchlist can't be read, nothing is deleted. Never fails the cycle.
+    if config.archive is not None and config.archive.purge_after_days is not None:
+        try:
+            stale = store.purge_candidates(config.archive.purge_after_days)
+            if stale:
+                watched = fetch_watchlist_strict(config.watchlist_api, config.watchlist_key)
+                if watched is None:
+                    logger.warning(
+                        "watchlist unreachable; not purging %d archived listing(s)",
+                        len(stale),
+                    )
+                else:
+                    n = store.delete_listings([i for i in stale if i not in watched])
+                    logger.info("purged %d archived listing(s)", n)
+        except Exception:
+            logger.exception("purge failed (non-fatal)")
 
     return result
 

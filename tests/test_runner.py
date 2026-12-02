@@ -983,6 +983,61 @@ def test_a_closed_listing_is_archived_and_its_payload_blanked_by_run_cycle(tmp_p
     store.close()
 
 
+def _archived_long_ago(store, ids, days_ago=45):
+    from datetime import datetime, timedelta, timezone
+    when = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
+    store.begin_cycle()
+    store.sync("old", [mkshare(i, 700) for i in ids])
+    for i in ids:
+        store._db.execute("UPDATE listings SET active=0, last_seen=? WHERE id=?", (when, i))
+    store._db.commit()
+    store.mark_archived(list(ids))
+
+
+def _purge_config(tmp_path):
+    s = Search(name="Cork sharing", category="sharing", params={})
+    return replace(cfg([s]), archive=ArchiveConfig(
+        dir=str(tmp_path / "arch"), after_days=3, purge_after_days=30))
+
+
+def test_old_archived_listings_are_purged_but_favourites_are_kept(tmp_path, monkeypatch):
+    monkeypatch.setattr("daftwatch.runner.fetch_watchlist_strict", lambda a, k: {"fav"})
+    store = Store(str(tmp_path / "t.db"))
+    _archived_long_ago(store, ["old", "fav"])
+    run_cycle(_purge_config(tmp_path), store, FakeAdapter({"Cork sharing": []}),
+              RecordingNotifier(), logging.getLogger("t"))
+    ids = {r[0] for r in store._db.execute("SELECT id FROM listings")}
+    assert ids == {"fav"}                   # the dashboard's Archive tab still has it
+    store.close()
+
+
+def test_nothing_is_purged_while_the_watchlist_is_unreachable(tmp_path, monkeypatch):
+    # an outage must not read as "no favourites" and delete a starred room
+    monkeypatch.setattr("daftwatch.runner.fetch_watchlist_strict", lambda a, k: None)
+    store = Store(str(tmp_path / "t.db"))
+    _archived_long_ago(store, ["old", "fav"])
+    run_cycle(_purge_config(tmp_path), store, FakeAdapter({"Cork sharing": []}),
+              RecordingNotifier(), logging.getLogger("t"))
+    ids = {r[0] for r in store._db.execute("SELECT id FROM listings")}
+    assert ids == {"old", "fav"}
+    store.close()
+
+
+def test_purge_is_off_without_purge_after_days(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr("daftwatch.runner.fetch_watchlist_strict",
+                        lambda a, k: called.append(1) or set())
+    store = Store(str(tmp_path / "t.db"))
+    _archived_long_ago(store, ["old"])
+    s = Search(name="Cork sharing", category="sharing", params={})
+    config = replace(cfg([s]), archive=ArchiveConfig(dir=str(tmp_path / "arch"), after_days=3))
+    run_cycle(config, store, FakeAdapter({"Cork sharing": []}), RecordingNotifier(),
+              logging.getLogger("t"))
+    assert store._db.execute("SELECT COUNT(*) FROM listings").fetchone()[0] == 1
+    assert called == []
+    store.close()
+
+
 def test_archive_failure_never_fails_the_cycle(tmp_path, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("disk full")
