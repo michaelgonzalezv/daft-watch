@@ -1,10 +1,56 @@
 # Deploying the rentals pipeline
 
-**Live deployment: GitHub Actions** — `.github/workflows/scrape.yml` runs a
-cycle every 30 minutes (repo must be public for free unlimited minutes; the
-DB persists on the `db-state` branch; it publishes to `caleta-web` with the
-`CALETA_TOKEN` secret). Config: `config.ci.yaml`. Secrets: `SMTP_*`,
+**Live deployment: GitHub Actions** — `.github/workflows/scrape.yml` runs one
+cycle per trigger (repo must be public for free unlimited minutes; the DB
+persists on the `db-state` branch; it publishes to `caleta-web` with the
+`CALETA_TOKEN` secret). Config: `config.ci.yaml`. Secrets: `RESEND_API_KEY`,
 `ALERT_*`, `FAVS_API`, `FAVS_KEY`, `CALETA_TOKEN`.
+
+## What starts each run: cron-job.org
+
+The workflow's own `schedule:` (`*/30`) is still there, but GitHub treats it as
+best effort and in practice ran it only every 6–18 hours, so the dashboard
+could be most of a day behind. Since 2026-12-15 the owner's **cron-job.org**
+account starts it instead, every 30 minutes, through the GitHub API. Each run
+takes about 11 minutes, so the newest room on the dashboard is at most about
+45 minutes old. Runs started this way show up in Actions as `workflow_dispatch`.
+The `concurrency: scrape` group means a trigger that arrives while a run is
+still going waits for it instead of running alongside.
+
+The job (cron-job.org → Cronjobs → "daft-watch scrape"):
+
+| Field | Value |
+|---|---|
+| URL | `https://api.github.com/repos/michaelgonzalezv/daft-watch/actions/workflows/scrape.yml/dispatches` |
+| Schedule | `*/30 * * * *`, time zone America/Bogota |
+| Method | `POST` |
+| Body | `{"ref":"main"}` |
+| Header `Authorization` | `Bearer <token>` |
+| Header `Accept` | `application/vnd.github+json` |
+| Header `X-GitHub-Api-Version` | `2022-11-28` |
+| Header `Content-Type` | `application/json` |
+
+The token is a fine-grained GitHub token named **"cron-job daft-watch"** that
+can only touch this repo, with only Actions read/write. It lives only in
+cron-job.org, not in this repo or its secrets. At worst, anyone holding it can
+start extra scrape runs.
+
+Two dates to watch:
+
+- **2027-12-15**: the token expires. Create a new one with the same settings
+  (GitHub → Settings → Developer settings → Fine-grained tokens) and replace
+  the `Authorization` header value in the cron-job.org job.
+- **2028-03-10**: GitHub stops serving API version `2022-11-28`. When you renew
+  the token, also set `X-GitHub-Api-Version` to the version GitHub lists then.
+
+If the dashboard stops updating, open the job's history in cron-job.org:
+- `204`: the trigger worked, so look at the Actions run instead.
+- `401` or `403`: the token expired or was revoked.
+- `404`: the URL or the workflow file name changed.
+- `422`: the body or the `ref` branch is wrong.
+
+To stop the triggers, turn off **Enable job** in cron-job.org. The workflow's
+own `schedule:` keeps running.
 
 The Windows Task Scheduler setup below is kept as a **disabled fallback** on
 the laptop. To fall back: `Enable-ScheduledTask -TaskName "DaftWatch Rentals"`

@@ -58,6 +58,9 @@ swallowed; they never kill the cycle or lose the email.
 
 **GitHub Actions is the live deploy** — `.github/workflows/scrape.yml` runs a
 cycle every 30 min (public repo, DB on the `db-state` branch, `config.ci.yaml`).
+GitHub's own cron is unreliable (every 6–18 h), so an external **cron-job.org**
+job starts the workflow through the API every 30 minutes. The token, settings
+and renewal dates are in [`deploy/README.md`](deploy/README.md#what-starts-each-run-cron-joborg).
 Windows Task Scheduler is a disabled laptop fallback; Docker still works.
 See [`deploy/README.md`](deploy/README.md).
 
