@@ -35,10 +35,15 @@ def _days_on_market(l: Listing) -> int | None:
 def to_record(l: Listing) -> dict:
     """Project a :class:`Listing` onto the frozen dashboard record.
 
-    Exactly 35 keys. ``distance_centre_km`` comes from
+    Exactly 34 keys. ``distance_centre_km`` comes from
     ``l.distances_km.get("centre")`` (float or ``None``); ``days_on_market`` is
     derived; every other key is the same-named ``Listing`` attribute.
-    ``owner_occupied`` stays bool/None and ``description`` stays str/None.
+    ``owner_occupied`` stays bool/None.
+
+    ``description`` is deliberately NOT exported: the dashboard never shows
+    it, and at up to 1,000 chars per listing it was ~40% of listings.json
+    (≈960 KB of 2.5 MB), slowing the first map paint on phones. It stays in
+    the DB and in the archive (archive.py) for classification and research.
     """
     return {
         "id": l.id,
@@ -74,7 +79,6 @@ def to_record(l: Listing) -> dict:
         "status": l.status,
         "off_market_since": l.off_market_since,
         "days_on_market": _days_on_market(l),
-        "description": l.description,
         "outlier_x": l.outlier_x,
     }
 
@@ -239,12 +243,23 @@ def write_compare_json(path: str, comparison: dict) -> bool:
     return True
 
 
-def write_events_json(path: str, history: dict, generated_at: str) -> bool:
+def write_events_json(
+    path: str, history: dict, generated_at: str, only_ids=None
+) -> bool:
     """Write ``events.json`` (``{"generated_at", "events": {id: [...]}}``).
 
     Same atomic write + skip-when-unchanged contract as :func:`write_json`:
     only a real change to ``events`` rewrites the file.
+
+    *only_ids*: when given, keep only the histories of those listing ids —
+    the ones in listings.json. The dashboard only ever looks events up by a
+    listed id, and the full history (every listing seen in the window, ~37k
+    ids vs ~1.5k listed) was 96% dead weight: 731 KB gzipped / 7.6 MB to
+    parse on every page load, vs ~33 KB when trimmed.
     """
+    if only_ids is not None:
+        keep = {str(i) for i in only_ids}
+        history = {k: v for k, v in history.items() if str(k) in keep}
     payload = {"generated_at": generated_at, "events": history}
 
     if os.path.exists(path):
