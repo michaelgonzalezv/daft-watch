@@ -138,6 +138,68 @@ def test_adapter_error_is_isolated(tmp_path):
     store.close()
 
 
+def _active(store, lid):
+    return bool(store._db.execute("SELECT active FROM listings WHERE id = ?", (lid,)).fetchone()[0])
+
+
+def _kj(n, price=800):
+    return Listing(id=f"kj{n}", category="sharing", title="Room",
+                   url=f"https://www.kijiji.ca/v/{n}", price_eur=price, beds=None,
+                   baths=None, property_type="House", area=None, county=None,
+                   lat=43.65, lng=-79.38, raw={}, source="kijiji", currency="CAD",
+                   country="Canada", price_native=price)
+
+
+class CheckingAdapter(FakeAdapter):
+    """FakeAdapter plus the ad-page check Kijiji uses to confirm removals."""
+    def __init__(self, by_search, pages):
+        super().__init__(by_search)
+        self.pages = pages
+        self.check_calls = []
+
+    def check(self, source, url):
+        self.check_calls.append((source, url))
+        v = self.pages[url]
+        if isinstance(v, Exception):
+            raise v
+        return v
+
+
+def test_kijiji_gone_only_when_the_ad_page_confirms_it(tmp_path):
+    from daftwatch.adapter import RateLimited
+    store = Store(str(tmp_path / "t.db"))
+    store.begin_cycle()
+    store.sync("Toronto sharing", [_kj(1), _kj(2), _kj(3), _kj(4)])
+    for n in (1, 2, 3, 4):   # last seen in the search days ago, oldest first
+        store._db.execute("UPDATE listings SET last_seen=? WHERE id=?",
+                          (f"2026-01-0{n}T00:00:00+00:00", f"kj{n}"))
+    store._db.commit()
+    live_cheaper = {"id": "2", "title": "Room", "categoryId": 36,
+                    "url": "https://www.kijiji.ca/v/2", "price": {"amount": 70000},
+                    "location": {"coordinates": {"latitude": 43.65, "longitude": -79.38}}}
+    adapter = CheckingAdapter(
+        {"Toronto sharing": []},   # none of them on page 1 any more
+        {"https://www.kijiji.ca/v/1": None,             # ad removed
+         "https://www.kijiji.ca/v/2": live_cheaper,     # still live, price cut
+         "https://www.kijiji.ca/v/3": RateLimited("429")},
+    )
+    toronto = Search(name="Toronto sharing", category="sharing",
+                     params={"location_id": "1700273"}, source="kijiji")
+    run_cycle(cfg([toronto], detail_price_cap=0), store, adapter,
+              RecordingNotifier(), logging.getLogger("t"))
+    # oldest first, and the 429 stops the checks for this cycle (kj4 waits)
+    assert [u for _, u in adapter.check_calls] == [
+        "https://www.kijiji.ca/v/1", "https://www.kijiji.ca/v/2", "https://www.kijiji.ca/v/3"]
+    assert _active(store, "kj1") is False
+    assert _active(store, "kj2") is True and store.get_listing("kj2").price_eur == 700
+    assert _active(store, "kj3") is True     # not checked: no verdict
+    assert _active(store, "kj4") is True     # gone_after_cycles=1 did not sweep it
+    types = {(r[0], r[1]) for r in store._db.execute("SELECT listing_id, type FROM events")}
+    assert ("kj1", "GONE") in types and ("kj2", "PRICE_DROP") in types
+    assert not any(t == "GONE" and lid != "kj1" for lid, t in types)
+    store.close()
+
+
 class CountingAdapter(SearchAdapter):
     """Like FakeAdapter, but records which searches fetch() was actually
     called for — used to prove a skipped search was never attempted."""

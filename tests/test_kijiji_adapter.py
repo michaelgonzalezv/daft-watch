@@ -165,6 +165,41 @@ def test_fetch_asks_kijiji_for_offers_only():
     assert seen["url"].endswith("?ad=offering")
 
 
+def _detail_html(*entities):
+    return _html(_apollo(*entities))
+
+
+def test_check_returns_the_listing_while_it_is_live():
+    a = KijijiListingsAdapter(fetch_html=lambda url: _detail_html(_ROOM), sleeper=lambda s: None)
+    assert a.check(_ROOM["url"])["id"] == _ROOM["id"]
+
+
+def test_check_returns_none_for_a_removed_ad():
+    from urllib.error import HTTPError
+
+    def gone(url):
+        raise HTTPError(url, 404, "Not Found", None, None)
+
+    a = KijijiListingsAdapter(fetch_html=gone, sleeper=lambda s: None)
+    assert a.check(_ROOM["url"]) is None
+    # a 200 page that no longer carries the ad ("no longer available")
+    b = KijijiListingsAdapter(fetch_html=lambda url: _detail_html(_OFF_TOPIC), sleeper=lambda s: None)
+    assert b.check(_ROOM["url"]) is None
+
+
+def test_check_does_not_retry_when_rate_limited():
+    calls = []
+
+    def blocked(url):
+        calls.append(url)
+        raise RateLimited("429")
+
+    a = KijijiListingsAdapter(fetch_html=blocked, sleeper=lambda s: None)
+    with pytest.raises(RateLimited):
+        a.check(_ROOM["url"])
+    assert len(calls) == 1   # no backoff ladder: the caller just stops for this cycle
+
+
 def test_fetch_retries_on_rate_limited_then_succeeds():
     calls = {"n": 0}
 

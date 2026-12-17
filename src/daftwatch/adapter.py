@@ -235,6 +235,15 @@ class MultiSourceAdapter(SearchAdapter):
             return None
         return detail_fn(path)
 
+    def check(self, source: str, url: str) -> dict | None:
+        """Ask *source*'s adapter whether the ad at *url* is still up (see
+        ``KijijiListingsAdapter.check``)."""
+        target = self._adapters.get(source)
+        check_fn = getattr(target, "check", None)
+        if check_fn is None:
+            raise AdapterError(f"no adapter can check {source!r} ads")
+        return check_fn(url)
+
     def close(self) -> None:
         for a in self._adapters.values():
             close = getattr(a, "close", None)

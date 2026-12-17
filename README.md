@@ -121,6 +121,16 @@ daft.ie search parameters is considered.
 `NEW`, `PRICE_DROP`, `PRICE_UP`, `GONE`, `BACK`. One email is sent per
 cycle summarising all changes.
 
+When a listing counts as `GONE` depends on the source:
+
+- **daft.ie:** missing from its search for `gone_after_cycles` cycles in a row.
+- **Kijiji:** only page 1 of each city is read (about 45 newest ads), so an ad
+  missing from it has usually just been pushed down by newer ones. A Kijiji ad
+  is marked `GONE` only when its own page says it no longer exists. Each cycle
+  checks up to `kijiji_check_per_cycle` (default 20) ads not seen live for
+  `kijiji_recheck_hours` (default 24), longest-unseen first. An ad that is
+  still live is refreshed from its page, including its price.
+
 ## Running without Docker
 
 ```bash

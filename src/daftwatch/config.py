@@ -67,6 +67,11 @@ class Config:
     detail_price_cap: int = 800
     detail_max_per_cycle: int = 60
     coords_max_per_cycle: int = 20      # coordinate-less daft listings re-fetched per cycle
+    # Kijiji removals are confirmed on the ad's own page (see
+    # runner._confirm_kijiji_gone): at most this many pages per cycle, for
+    # ads not seen live for kijiji_recheck_hours.
+    kijiji_check_per_cycle: int = 20
+    kijiji_recheck_hours: float = 24.0
     publish: PublishConfig | None = None
     email_distance_km: dict[str, float] = field(default_factory=dict)
     email_max_price: int | None = None
@@ -206,6 +211,8 @@ def load_config(path: str | os.PathLike) -> Config:
         detail_price_cap=data.get("detail_price_cap", 800),
         detail_max_per_cycle=data.get("detail_max_per_cycle", 60),
         coords_max_per_cycle=data.get("coords_max_per_cycle", 20),
+        kijiji_check_per_cycle=data.get("kijiji_check_per_cycle", 20),
+        kijiji_recheck_hours=data.get("kijiji_recheck_hours", 24.0),
         publish=publish,
         email_distance_km=email_distance_km,
         email_max_price=email_max_price,

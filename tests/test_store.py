@@ -583,6 +583,55 @@ def test_gone_after_threshold(store):
     assert events[0].listing_id == "1"
 
 
+def _active(store, lid):
+    return bool(store._db.execute("SELECT active FROM listings WHERE id = ?", (lid,)).fetchone()[0])
+
+
+def _kj(id, price=800):
+    return Listing(
+        id=id, category="sharing", title="Room", url=f"https://www.kijiji.ca/v/{id[2:]}",
+        price_eur=price, beds=None, baths=None, property_type="House",
+        area=None, county=None, lat=43.6, lng=-79.4, raw={},
+        source="kijiji", currency="CAD", country="Canada", price_native=price,
+    )
+
+
+def test_finish_cycle_leaves_confirm_sources_to_the_check(store):
+    # Kijiji is only read one page deep: an ad missing from page 1 has just
+    # been pushed down by newer ones, so absence alone must not mark it GONE.
+    store.begin_cycle()
+    store.sync("s1", [mk("1"), _kj("kj1")])
+    for _ in range(3):
+        store.begin_cycle()
+        store.sync("s1", [])
+        events = store.finish_cycle(2, confirm_sources=frozenset({"kijiji"}))
+    assert [e.listing_id for e in store.pending_events() if e.type == "GONE"] == ["1"]
+    assert _active(store, "kj1") is True
+    assert _active(store, "1") is False
+
+
+def test_needs_gone_check_picks_stale_unseen_rows_oldest_first(store):
+    store.begin_cycle()
+    store.sync("s1", [_kj("kj1"), _kj("kj2"), _kj("kj3"), mk("d1")])
+    store._db.execute("UPDATE listings SET last_seen='2026-12-01T00:00:00+00:00' WHERE id='kj2'")
+    store._db.execute("UPDATE listings SET last_seen='2026-12-05T00:00:00+00:00' WHERE id IN ('kj1','d1')")
+    store._db.commit()
+    cutoff = "2026-12-10T00:00:00+00:00"
+    assert store.needs_gone_check("kijiji", cutoff, 10) == [
+        ("kj2", "https://www.kijiji.ca/v/2"), ("kj1", "https://www.kijiji.ca/v/1"),
+    ]   # kj3 was seen just now; d1 is daft
+    assert store.needs_gone_check("kijiji", cutoff, 1) == [("kj2", "https://www.kijiji.ca/v/2")]
+
+
+def test_mark_gone_deactivates_and_records_the_event(store):
+    store.begin_cycle()
+    store.sync("s1", [_kj("kj1", 750)])
+    ev = store.mark_gone("kj1")
+    assert (ev.type, ev.listing_id, ev.old_price, ev.new_price) == ("GONE", "kj1", 750, None)
+    assert _active(store, "kj1") is False
+    assert store.needs_gone_check("kijiji", "2999-01-01T00:00:00+00:00", 10) == []
+
+
 def test_reappear_after_gone_emits_back(store):
     store.begin_cycle(); store.sync("s1", [mk("1", price=1000)])
     store.begin_cycle(); store.sync("s1", []); store.finish_cycle(1)  # GONE now
