@@ -21,7 +21,7 @@ RECORD_KEYS = [
     "property_type", "agent_phone", "agent_name", "city", "area", "lat", "lng",
     "distance_centre_km",
     "first_published", "first_seen", "last_seen", "last_updated", "status",
-    "off_market_since", "days_on_market", "description", "outlier_x",
+    "off_market_since", "days_on_market", "outlier_x",
 ]
 
 
@@ -42,7 +42,7 @@ def mk(id="1", price_eur=700, first_published="2026-09-01", **kw):
 def test_to_record_exact_keys():
     rec = to_record(mk(distances_km={"centre": 1.5}))
     assert list(rec.keys()) == RECORD_KEYS
-    assert len(rec) == 35
+    assert len(rec) == 34
     assert rec["outlier_x"] is None  # not flagged unless flag_outliers says so
     assert rec["country"] == "Ireland"
     assert rec["previous_price"] is None
@@ -61,13 +61,12 @@ def test_to_record_none_distance_key_present():
     assert rec["distance_centre_km"] is None
 
 
-def test_to_record_owner_occupied_and_description_passthrough():
-    rec = to_record(mk(owner_occupied=False, description=None))
+def test_to_record_owner_occupied_passthrough_and_no_description():
+    rec = to_record(mk(owner_occupied=False, description="long text"))
     assert rec["owner_occupied"] is False
-    assert rec["description"] is None
-    rec2 = to_record(mk(owner_occupied=True, description="hi"))
+    assert "description" not in rec  # unused by the dashboard, ~40% of the file
+    rec2 = to_record(mk(owner_occupied=True))
     assert rec2["owner_occupied"] is True
-    assert rec2["description"] == "hi"
 
 
 def test_to_record_values_match_listing():
@@ -325,3 +324,14 @@ def test_git_publish_push_no_remote_returns_false_but_commit_stands(tmp_path):
     log = subprocess.run(["git", "log", "--oneline"], cwd=tmp_path,
                          capture_output=True, text=True).stdout
     assert "committed-msg" in log
+
+
+def test_write_events_json_only_listed_ids(tmp_path):
+    p = tmp_path / "events.json"
+    h = {"1": [{"type": "NEW"}], "kj2": [{"type": "NEW"}], "3": [{"type": "GONE"}]}
+    assert write_events_json(str(p), h, "2026-12-16T10:00:00", only_ids=[1, "kj2"]) is True
+    data = json.loads(p.read_text(encoding="utf-8"))
+    assert sorted(data["events"]) == ["1", "kj2"]
+    # same trimmed content -> no rewrite even though the full history differs
+    h["4"] = [{"type": "NEW"}]
+    assert write_events_json(str(p), h, "2026-12-16T10:30:00", only_ids=["1", "kj2"]) is False

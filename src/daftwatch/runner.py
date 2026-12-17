@@ -105,7 +105,8 @@ def export_and_publish(
         if config.publish.events_path and config.publish.events_rel:
             history = store.events_history(config.events_history_days)
             if export.write_events_json(
-                config.publish.events_path, history, now.isoformat()
+                config.publish.events_path, history, now.isoformat(),
+                only_ids=[l.id for l in export_listings],
             ):
                 wrote = True
             rels.append(config.publish.events_rel)
