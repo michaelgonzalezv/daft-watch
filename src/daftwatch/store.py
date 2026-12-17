@@ -612,16 +612,24 @@ class Store:
                 self._set_distances_nocommit(listing_id, {"centre": dist})
         self._db.commit()
 
-    def finish_cycle(self, gone_after_cycles: int) -> list[Event]:
+    def finish_cycle(
+        self, gone_after_cycles: int, confirm_sources: frozenset[str] = frozenset()
+    ) -> list[Event]:
+        """GONE sweep: an active listing missing from *gone_after_cycles*
+        cycles in a row is marked GONE — except for *confirm_sources*, whose
+        searches are read only one page deep (Kijiji: ~45 newest ads per
+        city). There, missing from the search only means newer ads pushed it
+        down, so it just counts the miss; the runner confirms a real removal
+        on the ad's own page (needs_gone_check / mark_gone)."""
         events: list[Event] = []
         rows = self._db.execute(
-            "SELECT id, price_eur, missing_cycles FROM listings WHERE active = 1"
+            "SELECT id, price_eur, missing_cycles, source FROM listings WHERE active = 1"
         ).fetchall()
         for row in rows:
             if row["id"] in self._seen:
                 continue
             new_missing = row["missing_cycles"] + 1
-            if new_missing >= gone_after_cycles:
+            if new_missing >= gone_after_cycles and row["source"] not in confirm_sources:
                 self._db.execute(
                     "UPDATE listings SET active = 0, missing_cycles = ? WHERE id = ?",
                     (new_missing, row["id"]),
@@ -636,6 +644,30 @@ class Store:
                 )
         self._db.commit()
         return events
+
+    def needs_gone_check(
+        self, source: str, unseen_before: str, limit: int
+    ) -> list[tuple[str, str]]:
+        """``(id, url)`` of active *source* listings last seen live before
+        *unseen_before* (ISO timestamp), longest-unseen first — the ones
+        whose ad page should be checked for a removal. A check that finds
+        the ad still live re-syncs it (last_seen = now), so the queue rotates."""
+        rows = self._db.execute(
+            "SELECT id, url FROM listings WHERE active = 1 AND source = ? "
+            "AND last_seen < ? ORDER BY last_seen ASC, id ASC LIMIT ?",
+            (source, unseen_before, limit),
+        ).fetchall()
+        return [(r["id"], r["url"] or "") for r in rows]
+
+    def mark_gone(self, listing_id: str) -> Event:
+        """Mark one listing GONE now (its ad page confirmed the removal)."""
+        row = self._db.execute(
+            "SELECT price_eur FROM listings WHERE id = ?", (listing_id,)
+        ).fetchone()
+        self._db.execute("UPDATE listings SET active = 0 WHERE id = ?", (listing_id,))
+        ev = self._record_event(listing_id, "GONE", row["price_eur"] if row else None, None)
+        self._db.commit()
+        return ev
 
     def pending_events(self) -> list[Event]:
         rows = self._db.execute(

@@ -5,7 +5,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from daftwatch import export, filters, geo
@@ -13,6 +13,7 @@ from daftwatch.archive import archive_closed
 from daftwatch.adapter import (
     _DAFT_BASE,
     AdapterError,
+    RateLimited,
     SearchAdapter,
     parse_detail,
 )
@@ -20,6 +21,7 @@ from daftwatch.config import Config
 from daftwatch.export import _date_desc_key
 from daftwatch.fx import fetch_rates_usd
 from daftwatch.kijiji_adapter import parse_detail as parse_kijiji_detail
+from daftwatch.kijiji_adapter import to_listing as kijiji_to_listing
 from daftwatch.notify import EmailNotifier
 from daftwatch.outliers import flag_outliers
 from daftwatch.regression import compute_comparison
@@ -142,6 +144,54 @@ def export_and_publish(
         return False
 
 
+# Sources whose search is read only one page deep, so "missing from the
+# search" is not evidence of removal. Measured 2026-12-17: 17 of 23 Kijiji
+# ads freshly marked GONE by the old absence rule were still live on
+# kijiji.ca, just pushed off page 1 by newer ads; most came "BACK" hours
+# later when the poster bumped them.
+_CONFIRM_GONE_SOURCES = frozenset({"kijiji"})
+
+
+def _confirm_kijiji_gone(
+    config: Config, store: Store, adapter: SearchAdapter, logger: logging.Logger
+) -> None:
+    """Check the ad page of Kijiji listings not seen live for
+    kijiji_recheck_hours, longest-unseen first, up to kijiji_check_per_cycle.
+    Gone on Kijiji -> GONE. Still live -> re-synced from the page, which
+    refreshes last_seen (so it rotates to the back of the queue) and records a
+    price change like a search hit would. A 429 / challenge page stops the
+    checks for this cycle; anything unchecked simply waits for the next one."""
+    check = getattr(adapter, "check", None)
+    if check is None or config.kijiji_check_per_cycle <= 0:
+        return
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(hours=config.kijiji_recheck_hours)
+    ).isoformat()
+    failures = 0
+    for lid, url in store.needs_gone_check("kijiji", cutoff, config.kijiji_check_per_cycle):
+        if not url:
+            continue
+        try:
+            entity = check("kijiji", url)
+        except RateLimited:
+            logger.warning("kijiji gone-check rate-limited; stopping for this cycle")
+            break
+        except AdapterError:
+            logger.exception("kijiji gone-check failed for %s", lid)
+            failures += 1
+            if failures >= 3:
+                break
+            continue
+        failures = 0
+        listing = kijiji_to_listing(entity) if entity is not None else None
+        if listing is None:
+            # removed on Kijiji — or the page now shows something that isn't
+            # a room (to_listing drops parking spots / for-sale ads)
+            store.mark_gone(lid)
+            continue
+        store.sync("kijiji ad page", [listing])
+
+
 def run_cycle(
     config: Config,
     store: Store,
@@ -192,7 +242,8 @@ def run_cycle(
     # spec's GONE rule) is unimplementable. We err toward never emitting a false
     # GONE; a sustained scraper stall is covered by the broken-scraper alert.
     if not result.adapter_broken:
-        store.finish_cycle(config.gone_after_cycles)
+        store.finish_cycle(config.gone_after_cycles, confirm_sources=_CONFIRM_GONE_SOURCES)
+        _confirm_kijiji_gone(config, store, adapter, logger)
 
     # 1. persist resolved city + centre distance for every synced listing, in
     #    ONE transaction. Skip a listing whose stored city and centre distance

@@ -398,5 +398,30 @@ class KijijiListingsAdapter(SearchAdapter):
         # ad was delisted between the search that surfaced it and this fetch
         return None
 
+    def check(self, url: str) -> dict | None:
+        """Is this ad still up? Returns its entity when the page still
+        carries it, None when Kijiji says it's gone (404/410, or a page that
+        no longer has the ad). One attempt, no backoff ladder: RateLimited
+        propagates so the caller can stop checking for this cycle instead of
+        sleeping through it. Waits rate_limit_seconds first, to stay polite
+        across a run of checks."""
+        eid = _entity_id_from_url(url)
+        self._sleep(self._rate)
+        try:
+            html = self._fetch_html(url)
+        except HTTPError as exc:
+            if exc.code in (404, 410):
+                return None
+            raise AdapterError(f"kijiji.ca check {url} failed: {exc!r}") from exc
+        data = _extract_next_data(html)
+        try:
+            apollo = data["props"]["pageProps"]["__APOLLO_STATE__"]
+        except (KeyError, TypeError):
+            return None
+        for key in (f"StandardListing:{eid}", f"RealEstateListing:{eid}"):
+            if key in apollo:
+                return apollo[key]
+        return None
+
     def close(self) -> None:
         pass
