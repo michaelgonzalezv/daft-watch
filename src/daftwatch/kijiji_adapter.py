@@ -176,10 +176,19 @@ def _detect_rate_period(title: str, description: str, price_native: int) -> str 
 # only a title that IS about parking, not a room that happens to mention it,
 # should drop the whole listing rather than just its price.
 _NON_HOUSING_TITLE_RE = re.compile(r"^\s*parking\s+(?:spot|space)\b", re.I)
+# Builders and agents also file properties FOR SALE here ("NEW TOWNS &
+# DETACHED HOMES FROM $524K", CAD 524,000 parsed as a monthly rent). Title
+# only, same reasoning as parking: "for sale" / "à vendre", or a price
+# quoted in thousands ("$524K"). A rent figure with no K ("$850") or a
+# deposit like "1k deposit" (no dollar sign) never matches.
+_FOR_SALE_TITLE_RE = re.compile(
+    r"\bfor\s+sale\b|\b[àa]\s+vendre\b|\$\s?\d{3,}(?:[.,]\d+)?\s?k\b", re.I
+)
 
 
 def _is_non_housing(title: str) -> bool:
-    return bool(_NON_HOUSING_TITLE_RE.search(title or ""))
+    t = title or ""
+    return bool(_NON_HOUSING_TITLE_RE.search(t) or _FOR_SALE_TITLE_RE.search(t))
 
 
 def _fetch_html(url: str, timeout: float = 30.0) -> str:
@@ -200,7 +209,11 @@ def _fetch_html(url: str, timeout: float = 30.0) -> str:
 
 
 def _search_url(location_id: str) -> str:
-    return f"{_KIJIJI_BASE}/b-room-rental-roommate/canada/c{_CATEGORY_ID}l{location_id}"
+    # ad=offering is Kijiji's own offer/wanted switch (checked live: the
+    # same page with ad=wanted lists "Room Wanted", "Looking for room to
+    # rent", ...). Without it those tenant posts, some with a budget in the
+    # price field, sat in the data as if they were rooms.
+    return f"{_KIJIJI_BASE}/b-room-rental-roommate/canada/c{_CATEGORY_ID}l{location_id}?ad=offering"
 
 
 def _price_native(entry: dict) -> int:
