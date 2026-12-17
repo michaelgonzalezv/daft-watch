@@ -151,6 +151,20 @@ def test_fetch_uses_location_id_in_url():
     assert "c36l1700199" in seen["url"]
 
 
+def test_fetch_asks_kijiji_for_offers_only():
+    # Kijiji's own offer/wanted switch: without it, page 1 mixes in
+    # "Room wanted" / "looking for a room" posts from tenants.
+    seen = {}
+
+    def fake_fetch(url):
+        seen["url"] = url
+        return _html(_apollo(_ROOM))
+
+    a = KijijiListingsAdapter(fetch_html=fake_fetch, sleeper=lambda s: None)
+    a.fetch(_search(location_id="1700199"))
+    assert seen["url"].endswith("?ad=offering")
+
+
 def test_fetch_retries_on_rate_limited_then_succeeds():
     calls = {"n": 0}
 
@@ -330,6 +344,24 @@ def test_to_listing_drops_a_parking_spot_entirely():
                    description="Underground Parking Space Available",
                    price={"amount": 26000})
     assert to_listing(parking) is None
+
+
+@pytest.mark.parametrize("title", [
+    "NIAGARA FALLS- BRAND NEW TOWNS & DETACHED HOMES FROM $524K",
+    "Condo for sale near Square One",
+    "Maison à vendre, Ste-Foy",
+])
+def test_to_listing_drops_a_property_for_sale(title):
+    assert to_listing(dict(_ROOM, title=title)) is None
+
+
+@pytest.mark.parametrize("title", [
+    "Room for rent, $850 all inclusive",
+    "Furnished Room $650 & $700 - Students Welcome",
+    "Room near the 401, 1k deposit",
+])
+def test_to_listing_keeps_rooms_that_only_quote_a_rent(title):
+    assert to_listing(dict(_ROOM, title=title)) is not None
 
 
 def test_to_listing_keeps_a_room_that_merely_mentions_parking():
